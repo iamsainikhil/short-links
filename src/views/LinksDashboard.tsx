@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@iconify/react";
 import { signOut } from "firebase/auth";
@@ -25,7 +25,6 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   Card,
   CardContent,
@@ -33,11 +32,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
-import { Separator } from "@/components/ui/separator";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,6 +39,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { ClickChart, ChartDay } from "@/components/ClickChart";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -77,10 +76,12 @@ import {
 } from "@/lib/firestoreLinks";
 import { errorMessage } from "@/lib/errors";
 import { referrerHost, timeAgo } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || "";
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [10, 15, 25, 50, 100];
+const MAX_SELECTION = 50;
 
 const UNCATEGORIZED_KEY = "__uncategorized__";
 
@@ -96,14 +97,110 @@ type GroupItem =
   | { kind: "group"; group: LinkGroup }
   | { kind: "link"; group: LinkGroup; link: ShortLink };
 
-type SortKey = "createdAt" | "slug" | "clickCount" | "uniqueVisitors";
+type SortKey = "createdAt" | "slug" | "clickCount" | "type";
 type StatusFilter = "all" | "active" | "inactive";
 
 const DEFAULT_SORT_DIR: Record<SortKey, "asc" | "desc"> = {
   createdAt: "desc",
   slug: "asc",
   clickCount: "desc",
-  uniqueVisitors: "desc",
+  type: "asc",
+};
+
+type LinkType =
+  | "website"
+  | "social"
+  | "video"
+  | "music"
+  | "image"
+  | "pdf"
+  | "email";
+
+const LINK_TYPE_LABELS: Record<LinkType, string> = {
+  website: "Website",
+  social: "Social",
+  video: "Video",
+  music: "Music",
+  image: "Image",
+  pdf: "PDF",
+  email: "Email",
+};
+
+const LINK_TYPE_ICONS: Record<LinkType, string> = {
+  website: "lucide:link-2",
+  social: "lucide:share-2",
+  video: "lucide:video",
+  music: "lucide:music",
+  image: "lucide:image",
+  pdf: "lucide:file-text",
+  email: "lucide:mail",
+};
+
+const SOCIAL_HOSTS = new Set([
+  "x.com",
+  "twitter.com",
+  "instagram.com",
+  "facebook.com",
+  "linkedin.com",
+  "reddit.com",
+  "pinterest.com",
+]);
+
+const MUSIC_HOSTS = new Set(["music.apple.com", "soundcloud.com"]);
+
+const IMAGE_EXT_PATTERN = /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
+
+const deriveLinkType = (rawUrl: string): LinkType => {
+  const value = rawUrl.trim().toLowerCase();
+  if (value.startsWith("mailto:")) return "email";
+
+  try {
+    const normalized = /^[a-z][a-z\d+\-.]*:\/\//.test(value)
+      ? value
+      : `https://${value}`;
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.replace(/^www\./i, "");
+    const path = parsed.pathname;
+
+    if (
+      host === "youtube.com" ||
+      host === "youtu.be" ||
+      host === "vimeo.com" ||
+      host === "tiktok.com"
+    ) {
+      return "video";
+    }
+    if (host.endsWith("spotify.com") || MUSIC_HOSTS.has(host)) {
+      return "music";
+    }
+    if (SOCIAL_HOSTS.has(host)) {
+      return "social";
+    }
+    if (path.endsWith(".pdf")) {
+      return "pdf";
+    }
+    if (IMAGE_EXT_PATTERN.test(path)) {
+      return "image";
+    }
+  } catch {
+    // Fall through to the generic website type below.
+  }
+
+  return "website";
+};
+
+const linkTypeOf = (link: ShortLink): LinkType => deriveLinkType(link.url);
+
+const sortDirLabel = (key: SortKey, dir: "asc" | "desc") => {
+  switch (key) {
+    case "createdAt":
+      return dir === "desc" ? "Newest first" : "Oldest first";
+    case "clickCount":
+      return dir === "desc" ? "Most clicks" : "Fewest clicks";
+    case "slug":
+    case "type":
+      return dir === "asc" ? "A-Z" : "Z-A";
+  }
 };
 
 const compareLinks = (
@@ -116,18 +213,17 @@ const compareLinks = (
   if (sortBy === "slug") {
     return a.slug.localeCompare(b.slug) * mult;
   }
+  if (sortBy === "type") {
+    return (
+      LINK_TYPE_LABELS[linkTypeOf(a)].localeCompare(
+        LINK_TYPE_LABELS[linkTypeOf(b)],
+      ) * mult
+    );
+  }
   const av =
-    sortBy === "createdAt"
-      ? Date.parse(a.createdAt)
-      : sortBy === "clickCount"
-        ? a.stats.clickCount
-        : a.stats.uniqueVisitors;
+    sortBy === "createdAt" ? Date.parse(a.createdAt) : a.stats.clickCount;
   const bv =
-    sortBy === "createdAt"
-      ? Date.parse(b.createdAt)
-      : sortBy === "clickCount"
-        ? b.stats.clickCount
-        : b.stats.uniqueVisitors;
+    sortBy === "createdAt" ? Date.parse(b.createdAt) : b.stats.clickCount;
   if (av < bv) return -1 * mult;
   if (av > bv) return 1 * mult;
   return 0;
@@ -189,63 +285,8 @@ function DestructiveConfirmDialog({
 interface LinkRowActionHandlers {
   onCopy: () => void;
   onAnalytics: () => void;
-  onEdit: () => void;
+  onRename: () => void;
   onDelete: () => void;
-}
-
-function LinkSlugBadge({ link }: { link: ShortLink }) {
-  const moved = Boolean(link.movedTo);
-  return (
-    <>
-      <Badge
-        variant={moved ? "secondary" : link.active ? "default" : "outline"}
-        className="max-w-[10rem] truncate"
-        title={link.slug}
-      >
-        /{link.slug}
-      </Badge>
-      {moved && (
-        <span
-          className="text-xs text-muted-foreground"
-          title={`Moved to /${link.movedTo}`}
-        >
-          <Icon icon="lucide:arrow-right" className="h-3 w-3" />
-        </span>
-      )}
-    </>
-  );
-}
-
-function FolderBadges({
-  link,
-  folders,
-  hideFolderId,
-}: {
-  link: ShortLink;
-  folders: LinkFolder[];
-  hideFolderId?: string;
-}) {
-  const names = useMemo(() => {
-    const byId = new Map(folders.map((f) => [f.id, f.name]));
-    return (link.folderIds ?? [])
-      .filter((id) => id && id !== hideFolderId && byId.has(id))
-      .map((id) => byId.get(id) as string);
-  }, [link.folderIds, folders, hideFolderId]);
-
-  if (names.length === 0) {
-    return <span className="text-muted-foreground">—</span>;
-  }
-
-  const joined = names.join(", ");
-  return (
-    <span
-      className="inline-flex max-w-full items-center gap-1 text-[13px] text-muted-foreground"
-      title={joined}
-    >
-      <Icon icon="lucide:folder" className="h-3.5 w-3.5 shrink-0" />
-      <span className="min-w-0 truncate">{joined}</span>
-    </span>
-  );
 }
 
 function FolderPicker({
@@ -275,8 +316,8 @@ function FolderPicker({
     onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
   };
 
-  const submitCreate = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submitCreate = async () => {
+    if (creating) return;
     const trimmed = createName.trim();
     if (!trimmed) {
       setCreateError("Folder name is required.");
@@ -327,13 +368,15 @@ function FolderPicker({
             {matches.map((folder) => (
               <li key={folder.id}>
                 <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-foreground transition-colors hover:bg-secondary">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={value.includes(folder.id)}
-                    onChange={() => toggle(folder.id)}
-                    className="h-4 w-4 shrink-0 accent-primary"
+                    onCheckedChange={() => toggle(folder.id)}
+                    className="h-4 w-4 shrink-0"
                   />
-                  <Icon icon="lucide:folder" className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <Icon
+                    icon="lucide:folder"
+                    className="h-4 w-4 shrink-0 text-muted-foreground"
+                  />
                   <span className="min-w-0 truncate">{folder.name}</span>
                 </label>
               </li>
@@ -353,16 +396,19 @@ function FolderPicker({
 
       <div className="rounded-xl border border-dashed border-border p-1.5">
         {createOpen ? (
-          <form
-            onSubmit={submitCreate}
-            className="flex items-center gap-2"
-          >
+          <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
               <Input
                 value={createName}
                 onChange={(event) => {
                   setCreateName(event.target.value);
                   setCreateError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submitCreate();
+                  }
                 }}
                 placeholder="Folder name"
                 autoFocus
@@ -373,10 +419,11 @@ function FolderPicker({
               )}
             </div>
             <Button
-              type="submit"
+              type="button"
               size="sm"
               className="rounded-full"
               disabled={creating}
+              onClick={() => void submitCreate()}
             >
               {creating ? (
                 <Icon
@@ -401,7 +448,7 @@ function FolderPicker({
             >
               <Icon icon="lucide:x" className="h-4 w-4" />
             </Button>
-          </form>
+          </div>
         ) : (
           <button
             type="button"
@@ -420,8 +467,7 @@ function FolderPicker({
       {folders.length > 0 && (
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>
-            {value.length} selected ·{" "}
-            {folders.length - value.length} available
+            {value.length} selected · {folders.length - value.length} available
           </span>
           {value.length > 0 && (
             <button
@@ -438,27 +484,182 @@ function FolderPicker({
   );
 }
 
+function ToolbarSortDropdown({
+  sortBy,
+  sortDir,
+  onSelectField,
+  onSelectDirection,
+}: {
+  sortBy: SortKey;
+  sortDir: "asc" | "desc";
+  onSelectField: (key: SortKey) => void;
+  onSelectDirection: (dir: "asc" | "desc") => void;
+}) {
+  const SORT_OPTIONS: { key: SortKey; label: string }[] = [
+    { key: "createdAt", label: "Created" },
+    { key: "slug", label: "Name" },
+    { key: "clickCount", label: "Clicks" },
+    { key: "type", label: "Type" },
+  ];
+  const current =
+    SORT_OPTIONS.find((option) => option.key === sortBy) ?? SORT_OPTIONS[0];
+
+  const dirLabels = (key: SortKey): { desc: string; asc: string } => {
+    switch (key) {
+      case "createdAt":
+        return { desc: "Newest", asc: "Oldest" };
+      case "clickCount":
+        return { desc: "Most", asc: "Fewest" };
+      case "slug":
+      case "type":
+        return { desc: "Z-A", asc: "A-Z" };
+    }
+  };
+
+  const labels = dirLabels(sortBy);
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full border border-border bg-transparent px-4 text-sm font-medium text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`Sort links by ${current.label}, ${sortDirLabel(sortBy, sortDir)}`}
+        >
+          <span>{current.label}</span>
+          <span className="text-muted-foreground">
+            {sortDirLabel(sortBy, sortDir)}
+          </span>
+          <Icon icon="lucide:chevron-down" className="h-4 w-4 text-muted-foreground" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <div className="px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+          Sort by
+        </div>
+        {SORT_OPTIONS.map((option) => {
+          const active = sortBy === option.key;
+          return (
+            <DropdownMenuItem
+              key={option.key}
+              onSelect={() => onSelectField(option.key)}
+              className="cursor-pointer px-4 py-2"
+            >
+              <span className="flex-1 text-sm">{option.label}</span>
+              {active && (
+                <Icon icon="lucide:check" className="ml-2 h-4 w-4 text-accent" />
+              )}
+            </DropdownMenuItem>
+          );
+        })}
+
+        <DropdownMenuSeparator className="my-2" />
+
+        <div className="px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+          Order
+        </div>
+        <div className="flex gap-2 px-4 pb-3 pt-1">
+          <button
+            onClick={() => onSelectDirection("desc")}
+            className={cn(
+              "flex-1 rounded-full border px-3 py-2 text-sm font-medium transition-colors",
+              sortDir === "desc"
+                ? "border-accent bg-accent/10 text-accent"
+                : "border-border bg-transparent text-foreground hover:bg-secondary",
+            )}
+          >
+            {labels.desc}
+          </button>
+          <button
+            onClick={() => onSelectDirection("asc")}
+            className={cn(
+              "flex-1 rounded-full border px-3 py-2 text-sm font-medium transition-colors",
+              sortDir === "asc"
+                ? "border-accent bg-accent/10 text-accent"
+                : "border-border bg-transparent text-foreground hover:bg-secondary",
+            )}
+          >
+            {labels.asc}
+          </button>
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function PaginationControls({
   page,
   totalPages,
+  pageSize,
+  totalItems,
   onPageChange,
+  onPageSizeChange,
 }: {
   page: number;
   totalPages: number;
+  pageSize: number;
+  totalItems: number;
   onPageChange: (page: number) => void;
+  onPageSizeChange: (size: number) => void;
 }) {
+  const startItem = totalItems === 0 ? 0 : page * pageSize + 1;
+  const endItem = Math.min(totalItems, (page + 1) * pageSize);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3 text-xs text-muted-foreground">
-      <span>
-        Page {page + 1} of {totalPages}
-      </span>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted/20 px-6 py-3">
+      <div className="flex items-center gap-3">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              className="inline-flex h-8 items-center gap-2 rounded-full border border-border bg-card px-3 text-[10px] font-bold text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={`${pageSize} links per page`}
+            >
+              <span className="tabular-nums">{pageSize}</span>
+              <Icon
+                icon="lucide:chevron-down"
+                className="h-3 w-3 text-muted-foreground"
+              />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-32">
+            {PAGE_SIZE_OPTIONS.map((option) => (
+              <DropdownMenuItem
+                key={option}
+                onSelect={() => onPageSizeChange(option)}
+                className={
+                  pageSize === option ? "font-medium text-foreground" : undefined
+                }
+              >
+                <span className="flex-1 tabular-nums">{option} links</span>
+                {pageSize === option && (
+                  <Icon icon="lucide:check" className="h-3.5 w-3.5 text-accent" />
+                )}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground tabular-nums">
+          {totalItems === 0
+            ? "0 items"
+            : `${startItem}–${endItem} of ${totalItems} links`}
+        </span>
+      </div>
       <div className="flex items-center gap-2">
         <Button
           variant="outline"
           size="sm"
-          className="rounded-full"
+          className="h-8 rounded-full px-3 text-[10px] font-bold"
+          disabled={page === 0}
+          onClick={() => onPageChange(0)}
+          aria-label="First page"
+        >
+          <Icon icon="lucide:chevrons-left" className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 rounded-full px-3 text-[10px] font-bold"
           disabled={page === 0}
           onClick={() => onPageChange(Math.max(0, page - 1))}
+          aria-label="Previous page"
         >
           <Icon icon="lucide:chevron-left" className="h-3.5 w-3.5" />
           Prev
@@ -466,93 +667,73 @@ function PaginationControls({
         <Button
           variant="outline"
           size="sm"
-          className="rounded-full"
+          className="h-8 rounded-full px-3 text-[10px] font-bold"
           disabled={page >= totalPages - 1}
           onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
+          aria-label="Next page"
         >
           Next
           <Icon icon="lucide:chevron-right" className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 rounded-full px-3 text-[10px] font-bold"
+          disabled={page >= totalPages - 1}
+          onClick={() => onPageChange(totalPages - 1)}
+          aria-label="Last page"
+        >
+          <Icon icon="lucide:chevrons-right" className="h-3.5 w-3.5" />
         </Button>
       </div>
     </div>
   );
 }
 
-function LinkActiveSwitch({
-  link,
-  onToggle,
-}: {
-  link: ShortLink;
-  onToggle: (link: ShortLink, active: boolean) => void;
-}) {
-  const moved = Boolean(link.movedTo);
+function LinkTypeBadge({ link }: { link: ShortLink }) {
+  const type = linkTypeOf(link);
   return (
-    <Switch
-      checked={link.active}
-      disabled={moved}
-      onCheckedChange={(value) => onToggle(link, value)}
-      aria-label={`Toggle ${link.slug}`}
-    />
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full border border-border/30 bg-secondary px-2 py-0.5 text-xs font-bold shadow-sm"
+      title={`${LINK_TYPE_LABELS[type]}${link.active ? "" : " · inactive"}`}
+    >
+      <Icon
+        icon={LINK_TYPE_ICONS[type]}
+        className="h-3 w-3 shrink-0 text-muted-foreground"
+      />
+      <span className="hidden sm:inline">{LINK_TYPE_LABELS[type]}</span>
+      {!link.active && <span className="h-1.5 w-1.5 rounded-full bg-destructive" />}
+    </span>
   );
 }
 
-function LinkRowActions({
-  link,
-  onCopy,
-  onAnalytics,
-  onEdit,
-  onDelete,
-}: {
-  link: ShortLink;
-} & LinkRowActionHandlers) {
+function QuickPreviewButton({ link }: { link: ShortLink }) {
   return (
-    <div className="flex items-center justify-end gap-1">
-      <Button
-        variant="ghost"
-        size="icon"
-        className="rounded-full"
-        title="Copy short link"
-        onClick={onCopy}
-      >
-        <Icon icon="lucide:copy" className="h-4 w-4" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="rounded-full"
-        title="Analytics"
-        onClick={onAnalytics}
-      >
-        <Icon icon="lucide:bar-chart-2" className="h-4 w-4" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="rounded-full"
-        title="Open destination"
-        onClick={() => window.open(link.url, "_blank", "noopener,noreferrer")}
-      >
-        <Icon icon="lucide:external-link" className="h-4 w-4" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="rounded-full"
-        title="Edit"
-        onClick={onEdit}
-      >
-        <Icon icon="lucide:edit-3" className="h-4 w-4" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="rounded-full text-destructive"
-        title="Delete"
-        onClick={onDelete}
-      >
-        <Icon icon="lucide:trash-2" className="h-4 w-4" />
-      </Button>
-    </div>
+    <Button
+      variant="ghost"
+      size="icon"
+      className="h-7 w-7 rounded-lg hover:bg-transparent"
+      title="Preview destination"
+      aria-label={`Preview destination for /${link.slug}`}
+      onClick={() => window.open(link.url, "_blank", "noopener,noreferrer")}
+    >
+      <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
+    </Button>
+  );
+}
+
+function QuickCopyButton({ link, onCopy }: { link: ShortLink; onCopy: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="h-7 w-7 rounded-lg hover:bg-transparent"
+      title="Copy short link"
+      aria-label={`Copy short link /${link.slug}`}
+      onClick={onCopy}
+    >
+      <Icon icon="lucide:copy" className="h-3.5 w-3.5" />
+    </Button>
   );
 }
 
@@ -560,7 +741,7 @@ function RowActionMenu({
   link,
   onCopy,
   onAnalytics,
-  onEdit,
+  onRename,
   onDelete,
   onToggleActive,
 }: {
@@ -573,15 +754,18 @@ function RowActionMenu({
         <Button
           variant="ghost"
           size="icon"
-          className="rounded-full"
+          className="h-7 w-7 rounded-lg hover:bg-transparent"
           title="Actions"
           aria-label={`Actions for /${link.slug}`}
         >
-          <Icon icon="lucide:ellipsis-vertical" className="h-4 w-4" />
+          <Icon icon="lucide:ellipsis-vertical" className="h-3.5 w-3.5" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-48">
-        <DropdownMenuItem onSelect={() => onToggleActive(link, !link.active)}>
+        <DropdownMenuItem
+          onSelect={() => onToggleActive(link, !link.active)}
+          disabled={Boolean(link.movedTo)}
+        >
           <Icon
             icon={link.active ? "lucide:power-off" : "lucide:power"}
             className="h-4 w-4"
@@ -589,10 +773,6 @@ function RowActionMenu({
           {link.active ? "Deactivate" : "Activate"}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onCopy}>
-          <Icon icon="lucide:copy" className="h-4 w-4" />
-          Copy short link
-        </DropdownMenuItem>
         <DropdownMenuItem onSelect={onAnalytics}>
           <Icon icon="lucide:bar-chart-2" className="h-4 w-4" />
           Analytics
@@ -605,9 +785,14 @@ function RowActionMenu({
           <Icon icon="lucide:external-link" className="h-4 w-4" />
           Open destination
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onEdit}>
+        <DropdownMenuItem onSelect={onCopy}>
+          <Icon icon="lucide:copy" className="h-4 w-4" />
+          Copy short link
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onRename}>
           <Icon icon="lucide:edit-3" className="h-4 w-4" />
-          Edit
+          Rename
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onSelect={onDelete}>
@@ -1592,10 +1777,12 @@ export function LinksDashboard() {
   const [bulkFolderOpen, setBulkFolderOpen] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
   const [sortBy, setSortBy] = useState<SortKey>("createdAt");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const selectAllRef = useRef<HTMLInputElement>(null);
+  const [activeFolderKey, setActiveFolderKey] = useState<string>("all");
+  const [foldersCollapsed, setFoldersCollapsed] = useState(false);
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -1656,7 +1843,16 @@ export function LinksDashboard() {
 
   useEffect(() => {
     setPage(0);
-  }, [query, statusFilter, sortBy, sortDir]);
+  }, [query, statusFilter, sortBy, sortDir, activeFolderKey]);
+
+  const handleSortField = (key: SortKey) => {
+    if (key === sortBy) {
+      setSortDir((dir) => (dir === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(key);
+      setSortDir(DEFAULT_SORT_DIR[key]);
+    }
+  };
 
   const orderedFolders = useMemo(() => {
     return [...folders].sort(
@@ -1673,7 +1869,8 @@ export function LinksDashboard() {
       (!term ||
         link.slug.toLowerCase().includes(term) ||
         link.url.toLowerCase().includes(term) ||
-        link.description.toLowerCase().includes(term)) &&
+        link.description.toLowerCase().includes(term) ||
+        LINK_TYPE_LABELS[linkTypeOf(link)].toLowerCase().includes(term)) &&
       (statusFilter === "all" ||
         (statusFilter === "active" && link.active) ||
         (statusFilter === "inactive" && !link.active));
@@ -1712,10 +1909,20 @@ export function LinksDashboard() {
     folderGroups.forEach(sortGroup);
     sortGroup(uncategorized);
 
-    const result = folderGroups;
+    // While filtering, hide folders that have no matches so the empty state
+    // can surface instead of a stack of empty group headers.
+    const filtering = term !== "" || statusFilter !== "all";
+    const result = filtering
+      ? folderGroups.filter((group) => group.links.length > 0)
+      : folderGroups;
     if (uncategorized.links.length > 0) result.push(uncategorized);
-    return result;
-  }, [links, orderedFolders, query, statusFilter, sortBy, sortDir]);
+
+    if (activeFolderKey === "all") return result;
+    if (activeFolderKey === UNCATEGORIZED_KEY) {
+      return result.filter((group) => group.key === UNCATEGORIZED_KEY);
+    }
+    return result.filter((group) => group.key === activeFolderKey);
+  }, [links, orderedFolders, query, statusFilter, sortBy, sortDir, activeFolderKey]);
 
   const groupItems = useMemo(() => {
     const items: GroupItem[] = [];
@@ -1730,9 +1937,23 @@ export function LinksDashboard() {
   }, [groups, collapsed]);
 
   const totalLinks = useMemo(
-    () => groupItems.reduce((count, item) => count + (item.kind === "link" ? 1 : 0), 0),
+    () =>
+      groupItems.reduce((count, item) => count + (item.kind === "link" ? 1 : 0), 0),
     [groupItems],
   );
+
+  const folderCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let uncategorized = 0;
+    for (const link of links) {
+      const memberIds = (link.folderIds ?? []).filter((id) =>
+        orderedFolders.some((folder) => folder.id === id),
+      );
+      if (memberIds.length === 0) uncategorized += 1;
+      for (const id of memberIds) counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return { counts, uncategorized };
+  }, [links, orderedFolders]);
 
   const linkRanges = useMemo(() => {
     const ranges: ({ start: number; end: number } | null)[] = [];
@@ -1750,12 +1971,12 @@ export function LinksDashboard() {
     return ranges;
   }, [groupItems]);
 
-  const totalPages = Math.max(1, Math.ceil(totalLinks / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(totalLinks / pageSize));
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = useMemo(() => {
     if (groupItems.length === 0) return groupItems;
-    const startLink = safePage * PAGE_SIZE;
-    const endLink = Math.min(totalLinks, startLink + PAGE_SIZE);
+    const startLink = safePage * pageSize;
+    const endLink = Math.min(totalLinks, startLink + pageSize);
     if (startLink >= endLink) return [];
 
     const result: GroupItem[] = [];
@@ -1768,10 +1989,7 @@ export function LinksDashboard() {
           const groupPage =
             totalLinks === 0
               ? 0
-              : Math.min(
-                  Math.floor(range.start / PAGE_SIZE),
-                  totalPages - 1,
-                );
+              : Math.min(Math.floor(range.start / pageSize), totalPages - 1);
           if (safePage === groupPage) result.push(item);
         } else if (range && range.start < endLink && range.end > startLink) {
           result.push(item);
@@ -1784,7 +2002,7 @@ export function LinksDashboard() {
       }
     }
     return result;
-  }, [groupItems, linkRanges, safePage, totalLinks, totalPages]);
+  }, [groupItems, linkRanges, safePage, totalLinks, totalPages, pageSize]);
 
   const pageSlugs = useMemo(
     () =>
@@ -1794,20 +2012,10 @@ export function LinksDashboard() {
     [pageItems],
   );
 
-  const visibleMatches = useMemo(
-    () => groups.reduce((count, group) => count + group.links.length, 0),
-    [groups],
-  );
-
-  const allPageSelected = pageSlugs.length > 0 && pageSlugs.every((s) => selected.has(s));
+  const allPageSelected =
+    pageSlugs.length > 0 && pageSlugs.every((slug) => selected.has(slug));
   const somePageSelected =
-    pageSlugs.some((s) => selected.has(s)) && !allPageSelected;
-
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = somePageSelected;
-    }
-  }, [somePageSelected]);
+    pageSlugs.some((slug) => selected.has(slug)) && !allPageSelected;
 
   const allSelectedActive = useMemo(() => {
     const slugs = new Set(selected);
@@ -1815,7 +2023,39 @@ export function LinksDashboard() {
     return matches.length > 0 && matches.every((link) => link.active);
   }, [selected, links]);
 
+  const capSelection = (
+    ids: string[],
+    select: boolean,
+    prev: Set<string>,
+  ) => {
+    const next = new Set(prev);
+    let over = false;
+    for (const id of ids) {
+      if (select && !next.has(id)) {
+        if (next.size >= MAX_SELECTION) {
+          over = true;
+          break;
+        }
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+    }
+    return { next, over };
+  };
+
+  const noticeSelectionLimit = () => {
+    toast({
+      title: "Selection limit reached",
+      description: `You can select up to ${MAX_SELECTION} links at a time.`,
+    });
+  };
+
   const toggleSelected = (slug: string) => {
+    if (!selected.has(slug) && selected.size >= MAX_SELECTION) {
+      noticeSelectionLimit();
+      return;
+    }
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(slug)) next.delete(slug);
@@ -1825,14 +2065,9 @@ export function LinksDashboard() {
   };
 
   const toggleSelectAllOnPage = () => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const slug of pageSlugs) {
-        if (allPageSelected) next.delete(slug);
-        else next.add(slug);
-      }
-      return next;
-    });
+    const { next, over } = capSelection(pageSlugs, !allPageSelected, selected);
+    if (over) noticeSelectionLimit();
+    setSelected(next);
   };
 
   const clearSelection = () => setSelected(new Set());
@@ -1858,14 +2093,9 @@ export function LinksDashboard() {
     if (slugs.length === 0) return;
     const selectAll = !groupAllSelected(group);
 
-    setSelected((prev) => {
-      const next = new Set(prev);
-      for (const slug of slugs) {
-        if (selectAll) next.add(slug);
-        else next.delete(slug);
-      }
-      return next;
-    });
+    const { next, over } = capSelection(slugs, selectAll, selected);
+    if (over) noticeSelectionLimit();
+    setSelected(next);
   };
 
   const toggleCollapsed = (key: string) => {
@@ -1879,6 +2109,15 @@ export function LinksDashboard() {
 
   const totalClicks = useMemo(
     () => links.reduce((count, link) => count + link.stats.clickCount, 0),
+    [links],
+  );
+
+  const topLink = useMemo(
+    () =>
+      links.reduce<ShortLink | null>((best, link) => {
+        if (!best || link.stats.clickCount > best.stats.clickCount) return link;
+        return best;
+      }, null),
     [links],
   );
 
@@ -1945,6 +2184,26 @@ export function LinksDashboard() {
       toast({
         title: "Could not remove link",
         description: errorMessage(error, "Delete failed."),
+        variant: "destructive",
+      });
+    }
+  };
+
+  const clearAll = async () => {
+    const slugs = links.map((link) => link.slug);
+    if (slugs.length === 0) return;
+
+    try {
+      await deleteLinksForOwner(slugs);
+      clearSelection();
+      toast({
+        title: "Dashboard cleared",
+        description: "All short links were removed.",
+      });
+    } catch (error) {
+      toast({
+        title: "Could not clear dashboard",
+        description: errorMessage(error, "Clear failed."),
         variant: "destructive",
       });
     }
@@ -2061,9 +2320,9 @@ export function LinksDashboard() {
   };
 
   const getRowActions = (link: ShortLink): LinkRowActionHandlers => ({
-    onCopy: () => copyShortLink(link.slug),
-    onAnalytics: () => openAnalytics(link),
-    onEdit: () => setEditingLink(link),
+    onCopy: () => void copyShortLink(link.slug),
+    onAnalytics: () => void openAnalytics(link),
+    onRename: () => setEditingLink(link),
     onDelete: () => setDeletingLink(link),
   });
 
@@ -2097,570 +2356,749 @@ export function LinksDashboard() {
 
   return (
     <div className="min-h-screen bg-background pb-10">
-      <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 pt-6 sm:px-6 lg:px-8">
-        <header className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              Dashboard
-            </p>
-            <h1 className="font-heading text-2xl font-bold text-foreground sm:text-3xl">
-              Short Links
-            </h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <ThemeToggle />
-            <Button asChild variant="outline" className="rounded-full">
-              <Link
-                href="/?showLanding=true"
-                className="inline-flex items-center gap-2"
-              >
-                <Icon icon="lucide:home" className="h-4 w-4" />
-              </Link>
-            </Button>
-            <Button
-              variant="outline"
-              className="rounded-full"
-              onClick={handleSignOut}
-              disabled={signingOut}
-            >
-              {signingOut ? (
-                <Icon
-                  icon="bx:loader-circle"
-                  className="h-4 w-4 animate-spin"
-                />
-              ) : (
-                <Icon icon="lucide:log-out" className="h-4 w-4" />
-              )}
-            </Button>
-            <Button
-              className="rounded-full"
-              onClick={() => setCreateOpen(true)}
-            >
-              <Icon icon="lucide:plus" className="h-4 w-4" />
-              Shorten link
-            </Button>
-          </div>
-        </header>
-
-        <section className="grid gap-3 sm:grid-cols-3">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Total links</CardDescription>
-              <CardTitle className="text-3xl">{links.length}</CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Total clicks</CardDescription>
-              <CardTitle className="text-3xl">{totalClicks}</CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Search results</CardDescription>
-              <CardTitle className="text-3xl">{visibleMatches}</CardTitle>
-            </CardHeader>
-          </Card>
-        </section>
-
-        <section className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Icon
-              icon="lucide:search"
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search by slug, destination, or description"
-              className="h-11 w-full rounded-full pl-9"
-            />
-          </div>
-          <Button
-            variant="outline"
-            className="shrink-0 rounded-full"
-            onClick={() => setFolderCreateOpen(true)}
-          >
-            <Icon icon="lucide:folder-plus" className="h-4 w-4" />
-            New folder
-          </Button>
-        </section>
-
-        <section className="flex flex-wrap items-center gap-2">
-          <div className="ml-auto flex items-center rounded-full border border-border">
-            {(["all", "active", "inactive"] as const).map((filter) => (
-              <button
-                key={filter}
-                onClick={() => setStatusFilter(filter)}
-                className={`px-3 py-1.5 text-sm first:rounded-l-full last:rounded-r-full transition-colors ${
-                  statusFilter === filter
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {filter === "all" ? "All" : filter === "active" ? "Active" : "Inactive"}
-              </button>
-            ))}
-          </div>
-          <label className="flex items-center gap-2 rounded-full border border-border bg-card py-1.5 pl-3 pr-1.5 text-xs text-muted-foreground">
-            Sort by
-            <select
-              value={sortBy}
-              onChange={(event) => {
-                const key = event.target.value as SortKey;
-                setSortBy(key);
-                setSortDir(DEFAULT_SORT_DIR[key]);
-              }}
-              className="bg-transparent text-sm text-foreground outline-none"
-            >
-              <option value="createdAt">Newest</option>
-              <option value="slug">Slug</option>
-              <option value="clickCount">Most clicks</option>
-              <option value="uniqueVisitors">Most unique</option>
-            </select>
-          </label>
-          <Button
-            variant="outline"
-            size="icon"
-            className="rounded-full"
-            title={sortDir === "asc" ? "Ascending order" : "Descending order"}
-            onClick={() => setSortDir((dir) => (dir === "asc" ? "desc" : "asc"))}
-          >
-            <Icon
-              icon={
-                sortDir === "asc"
-                  ? "lucide:arrow-up-narrow-wide"
-                  : "lucide:arrow-down-wide-narrow"
-              }
-              className="h-4 w-4"
-            />
-          </Button>
-        </section>
-
-        {selected.size > 0 && (
-          <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3">
-            <span className="text-sm font-medium text-foreground">
-              {selected.size} selected
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="rounded-full"
-                onClick={clearSelection}
-              >
-                Clear
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="rounded-full"
-                onClick={() => setBulkFolderOpen(true)}
-              >
-                <Icon icon="lucide:folder-move" className="h-4 w-4" />
-                Folders…
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="rounded-full"
-                onClick={() => bulkSetActive(!allSelectedActive)}
-              >
-                <Icon
-                  icon={
-                    allSelectedActive ? "lucide:power-off" : "lucide:power"
-                  }
-                  className="h-4 w-4"
-                />
-                {allSelectedActive ? "Deactivate" : "Activate"}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="rounded-full text-destructive"
-                onClick={() => setBulkDeleteOpen(true)}
-              >
-                <Icon icon="lucide:trash-2" className="h-4 w-4" />
-                Delete
-              </Button>
-            </div>
-          </section>
-        )}
-
-        {loading ? (
-          <Card>
-            <CardContent className="flex items-center justify-center gap-2 py-16 text-muted-foreground">
-              <Icon icon="bx:loader-circle" className="h-4 w-4 animate-spin" />
-              Loading links
-            </CardContent>
-          </Card>
-        ) : groups.length === 0 ? (
-          <Card className="border-dashed">
-            <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-center">
-              <div className="rounded-full bg-secondary p-3">
-                <Icon
-                  icon="lucide:folder-open"
-                  className="h-6 w-6 text-muted-foreground"
-                />
-              </div>
-              <h2 className="font-heading text-xl font-bold text-foreground">
-                {links.length === 0
-                  ? "No short links yet"
-                  : "No matching links"}
-              </h2>
-              <p className="max-w-md text-sm text-muted-foreground">
-                {links.length === 0
-                  ? "Create your first short link and it will appear here with full click analytics."
-                  : "Try a different search."}
+      <div className="grain-overlay" />
+      {/* Global Header */}
+      <header className="sticky top-0 z-40 border-b border-border bg-card/90 backdrop-blur">
+        <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Dashboard
               </p>
+              <h1 className="font-heading text-2xl font-bold tracking-tight text-foreground">
+                Short Links
+              </h1>
+            </div>
+          </div>
+          <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto sm:flex-nowrap sm:justify-end">
+            <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-[10px] font-bold uppercase text-muted-foreground">
+                  Total Links
+                </span>
+                <span className="text-sm font-bold tabular-nums">
+                  {links.length}
+                </span>
+              </div>
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-[10px] font-bold uppercase text-muted-foreground">
+                  Total Clicks
+                </span>
+                <span className="text-sm font-bold tabular-nums text-accent">
+                  {totalClicks}
+                </span>
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2">
+              <ThemeToggle />
+              <Button asChild variant="outline" className="rounded-full">
+                <Link
+                  href="/?showLanding=true"
+                  aria-label="Back to landing page"
+                  title="Home"
+                  className="inline-flex items-center gap-2"
+                >
+                  <Icon icon="lucide:home" className="h-4 w-4" />
+                </Link>
+              </Button>
+              <Button
+                variant="outline"
+                className="rounded-full"
+                onClick={handleSignOut}
+                disabled={signingOut}
+                aria-label="Sign out"
+                title="Sign out"
+              >
+                {signingOut ? (
+                  <Icon
+                    icon="bx:loader-circle"
+                    className="h-4 w-4 animate-spin"
+                  />
+                ) : (
+                  <Icon icon="lucide:log-out" className="h-4 w-4" />
+                )}
+              </Button>
               <Button
                 className="rounded-full"
                 onClick={() => setCreateOpen(true)}
               >
                 <Icon icon="lucide:plus" className="h-4 w-4" />
-                {links.length === 0 ? "Create first link" : "Shorten link"}
+                <span className="hidden sm:inline">Shorten link</span>
               </Button>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card className="overflow-hidden">
-            <div className="hidden overflow-x-auto lg:block">
-              <table className="w-full min-w-[1100px] text-left text-sm">
-                <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
-                  <tr className="group">
-                    <th className="px-4 py-3">
-                      <input
-                        ref={selectAllRef}
-                        type="checkbox"
-                        checked={allPageSelected}
-                        onChange={toggleSelectAllOnPage}
-                        aria-label="Select all links on this page"
-                        className={`h-4 w-4 accent-primary transition-opacity ${
-                          allPageSelected || somePageSelected
-                            ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                        }`}
-                      />
-                    </th>
-                    <th className="px-4 py-3 font-medium">Slug</th>
-                    <th className="px-4 py-3 font-medium">Destination</th>
-                    <th className="px-4 py-3 font-medium">Also in</th>
-                    <th className="px-4 py-3 text-right font-medium">Clicks</th>
-                    <th className="px-4 py-3 text-right font-medium">Unique</th>
-                    <th className="px-4 py-3 font-medium">Last click</th>
-                    <th className="px-4 py-3 font-medium">Created</th>
-                    <th className="px-4 py-3 font-medium">Active</th>
-                    <th className="px-4 py-3 text-right font-medium">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageItems.map((item) =>
-                    item.kind === "group" ? (
-                      <tr
-                        key={`group-${item.group.key}`}
-                        className="group border-y border-border bg-muted/20"
-                      >
-                        <td colSpan={10} className="px-4 py-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2">
-                              <input
-                                ref={(el) => {
-                                  if (el) el.indeterminate = groupSomeSelected(item.group);
-                                }}
-                                type="checkbox"
-                                checked={groupAllSelected(item.group)}
-                                onChange={() => toggleGroupSelection(item.group)}
-                                disabled={item.group.links.length === 0}
-                                aria-label={`Select all links in ${item.group.title}`}
-                                className={`h-4 w-4 accent-primary transition-opacity disabled:opacity-30 ${
-                                  groupSomeSelected(item.group) ||
-                                  groupAllSelected(item.group)
-                                    ? "opacity-100"
-                                    : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                                }`}
-                              />
-                              <button
-                                onClick={() => toggleCollapsed(item.group.key)}
-                                className="group inline-flex items-center gap-2 text-sm font-semibold text-foreground"
-                                aria-expanded={!collapsed.has(item.group.key)}
-                              >
-                                <Icon
-                                  icon={
-                                    collapsed.has(item.group.key)
-                                      ? "lucide:chevron-right"
-                                      : "lucide:chevron-down"
-                                  }
-                                  className="h-4 w-4 text-muted-foreground transition-transform"
-                                />
-                                <Icon
-                                  icon={item.group.icon}
-                                  className="h-4 w-4 text-muted-foreground"
-                                />
-                                {item.group.title}
-                                <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-                                  {item.group.links.length}
-                                </span>
-                                {item.group.folder &&
-                                  item.group.links.length === 0 && (
-                                    <span className="text-xs font-normal text-muted-foreground">
-                                      No links yet
-                                    </span>
-                                  )}
-                              </button>
-                            </div>
-                            {item.group.folder ? (
-                              <div className="flex items-center gap-1">
-                                <button
-                                  aria-label={`Move folder ${item.group.folder.name} up`}
-                                  title="Move folder up"
-                                  disabled={isFirstFolder(item.group.folder)}
-                                  onClick={() =>
-                                    moveFolder(item.group.folder, -1)
-                                  }
-                                  className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
-                                >
-                                  <Icon
-                                    icon="lucide:arrow-up"
-                                    className="h-4 w-4"
-                                  />
-                                </button>
-                                <button
-                                  aria-label={`Move folder ${item.group.folder.name} down`}
-                                  title="Move folder down"
-                                  disabled={isLastFolder(item.group.folder)}
-                                  onClick={() => moveFolder(item.group.folder, 1)}
-                                  className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
-                                >
-                                  <Icon
-                                    icon="lucide:arrow-down"
-                                    className="h-4 w-4"
-                                  />
-                                </button>
-                                <button
-                                  aria-label={`Delete folder ${item.group.folder.name}`}
-                                  title="Delete folder"
-                                  onClick={() =>
-                                    setFolderToDelete(item.group.folder)
-                                  }
-                                  className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
-                                >
-                                  <Icon
-                                    icon="lucide:trash-2"
-                                    className="h-4 w-4"
-                                  />
-                                </button>
-                              </div>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
-                    ) : (
-                      <tr
-                        key={`${item.group.key}-${item.link.slug}`}
-                        className={`group transition-colors ${
-                          selected.has(item.link.slug)
-                            ? "bg-muted/40"
-                            : "hover:bg-muted/30"
-                        }`}
-                      >
-                        <td className="px-4 py-3">
-                          <input
-                            type="checkbox"
-                            checked={selected.has(item.link.slug)}
-                            onChange={() => toggleSelected(item.link.slug)}
-                            aria-label={`Select /${item.link.slug}`}
-                            className={`h-4 w-4 accent-primary transition-opacity ${
-                              selected.has(item.link.slug)
-                                ? "opacity-100"
-                                : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                            }`}
-                          />
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2">
-                            <LinkSlugBadge link={item.link} />
-                          </div>
-                        </td>
-                        <td
-                          className="max-w-[200px] truncate px-4 py-3 text-muted-foreground"
-                          title={item.link.url}
-                        >
-                          {formatDestinationSummary(item.link.url)}
-                        </td>
-                        <td className="max-w-[160px] px-4 py-3">
-                          <FolderBadges
-                            link={item.link}
-                            folders={folders}
-                            hideFolderId={item.group.folder?.id}
-                          />
-                        </td>
-                        <td className="px-4 py-3 text-right font-medium tabular-nums">
-                          {item.link.stats.clickCount}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">
-                          {item.link.stats.uniqueVisitors}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
-                          {timeAgo(item.link.stats.lastClickAt)}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
-                          {timeAgo(item.link.createdAt)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <LinkActiveSwitch
-                            link={item.link}
-                            onToggle={toggleActive}
-                          />
-                        </td>
-                        <td className="px-4 py-3">
-                          <LinkRowActions
-                            link={item.link}
-                            {...getRowActions(item.link)}
-                          />
-                        </td>
-                      </tr>
-                    ),
-                  )}
-                </tbody>
-              </table>
-            </div>
-            <ul className="divide-y divide-border lg:hidden">
-              {pageItems.map((item) =>
-                item.kind === "group" ? (
-                  <li
-                    key={`group-${item.group.key}`}
-                    className="flex items-center justify-between gap-2 bg-muted/20 px-4 py-2"
+              <DestructiveConfirmDialog
+                trigger={
+                  <Button
+                    variant="destructive"
+                    disabled={links.length === 0}
+                    className="rounded-full"
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <input
-                        ref={(el) => {
-                          if (el) el.indeterminate = groupSomeSelected(item.group);
-                        }}
-                        type="checkbox"
-                        checked={groupAllSelected(item.group)}
-                        onChange={() => toggleGroupSelection(item.group)}
-                        disabled={item.group.links.length === 0}
-                        aria-label={`Select all links in ${item.group.title}`}
-                        className="h-4 w-4 shrink-0 accent-primary disabled:opacity-30"
-                      />
-                      <button
-                        onClick={() => toggleCollapsed(item.group.key)}
-                        className="flex min-w-0 items-center gap-2 text-sm font-semibold text-foreground"
-                      >
+                    Clear all
+                  </Button>
+                }
+                title="Delete all short links?"
+                description="This will permanently delete every short link in your dashboard, including renamed aliases. Their URLs will stop working immediately and their click analytics will be lost."
+                actionLabel="Yes, delete all"
+                onConfirm={clearAll}
+              />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-6 px-4 py-6 sm:px-6 lg:flex-row lg:items-start lg:px-8">
+        {/* Left Pane: Folder Navigation */}
+        <aside
+          className={cn(
+            "w-full shrink-0 flex-col gap-6 lg:flex",
+            foldersCollapsed ? "lg:w-auto" : "lg:w-72",
+          )}
+        >
+          <div
+            className={cn(
+              "flex flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-paper",
+              foldersCollapsed && "lg:w-fit",
+            )}
+          >
+            <div className="flex items-center justify-between border-b border-border bg-muted/20 p-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  onClick={() => setFoldersCollapsed((v) => !v)}
+                  className="hidden rounded-full p-1 text-muted-foreground transition-colors hover:bg-muted lg:block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  title={foldersCollapsed ? "Expand folders" : "Collapse folders"}
+                  aria-label={foldersCollapsed ? "Expand folders" : "Collapse folders"}
+                  aria-expanded={!foldersCollapsed}
+                >
+                  <Icon
+                    icon={
+                      foldersCollapsed
+                        ? "lucide:chevron-right"
+                        : "lucide:chevron-left"
+                    }
+                    className="h-4 w-4"
+                  />
+                </button>
+                <h2
+                  className={cn(
+                    "truncate text-xs font-bold uppercase tracking-wider text-muted-foreground",
+                    foldersCollapsed && "lg:hidden",
+                  )}
+                >
+                  Folders
+                </h2>
+              </div>
+              <button
+                onClick={() => setFolderCreateOpen(true)}
+                className={cn(
+                  "rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  foldersCollapsed && "lg:hidden",
+                )}
+                title="New Folder"
+                aria-label="New folder"
+              >
+                <Icon icon="lucide:folder-plus" className="h-4 w-4" />
+              </button>
+            </div>
+            <nav className={cn("flex-1 py-2", foldersCollapsed && "lg:hidden")}>
+              <button
+                onClick={() => setActiveFolderKey("all")}
+                aria-label="View all links"
+                className={cn(
+                  "mx-2 flex w-[calc(100%-1rem)] items-center justify-between gap-3 rounded-xl border border-transparent px-4 py-2.5 text-sm font-medium text-foreground transition-colors",
+                  activeFolderKey === "all" ? "bg-secondary" : "hover:bg-muted/50",
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-3">
+                  <Icon
+                    icon="lucide:layout-grid"
+                    className="h-4 w-4 shrink-0 text-accent"
+                  />
+                  <span className="truncate">All Links</span>
+                </span>
+                <span className="rounded-full bg-muted/50 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                  {links.length}
+                </span>
+              </button>
+
+              {orderedFolders.map((folder) => {
+                const active = activeFolderKey === folder.id;
+                const count = folderCounts.counts.get(folder.id) ?? 0;
+                return (
+                  <div key={folder.id} className="group relative">
+                    <button
+                      onClick={() => setActiveFolderKey(folder.id)}
+                      aria-label={`View links in ${folder.name}`}
+                      className={cn(
+                        "mx-2 flex w-[calc(100%-1rem)] items-center justify-between gap-3 rounded-xl border border-transparent px-4 py-2.5 text-sm font-medium text-foreground transition-colors",
+                        active ? "bg-secondary" : "hover:bg-muted/50",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-3">
                         <Icon
-                          icon={
-                            collapsed.has(item.group.key)
-                              ? "lucide:chevron-right"
-                              : "lucide:chevron-down"
-                          }
-                          className="h-4 w-4 text-muted-foreground"
-                        />
-                        <Icon
-                          icon={item.group.icon}
+                          icon="lucide:folder"
                           className="h-4 w-4 shrink-0 text-muted-foreground"
                         />
-                        <span className="min-w-0 truncate">
-                          {item.group.title}
-                        </span>
-                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
-                          {item.group.links.length}
-                        </span>
-                        {item.group.folder &&
-                          item.group.links.length === 0 && (
-                            <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                              No links yet
-                            </span>
-                          )}
+                        <span className="max-w-[120px] truncate">{folder.name}</span>
+                      </span>
+                      <span className="rounded-full bg-muted/50 px-2 py-0.5 text-xs tabular-nums text-muted-foreground transition-opacity group-hover:opacity-0">
+                        {count}
+                      </span>
+                    </button>
+                    <div className="absolute right-7 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                      <button
+                        aria-label={`Move folder ${folder.name} up`}
+                        title="Move folder up"
+                        disabled={isFirstFolder(folder)}
+                        onClick={() => moveFolder(folder, -1)}
+                        className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <Icon icon="lucide:arrow-up" className="h-3 w-3" />
+                      </button>
+                      <button
+                        aria-label={`Move folder ${folder.name} down`}
+                        title="Move folder down"
+                        disabled={isLastFolder(folder)}
+                        onClick={() => moveFolder(folder, 1)}
+                        className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+                      >
+                        <Icon icon="lucide:arrow-down" className="h-3 w-3" />
+                      </button>
+                      <button
+                        aria-label={`Delete folder ${folder.name}`}
+                        title="Delete folder"
+                        onClick={() => setFolderToDelete(folder)}
+                        className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
+                      >
+                        <Icon icon="lucide:trash-2" className="h-3 w-3" />
                       </button>
                     </div>
-                    {item.group.folder ? (
-                      <div className="flex items-center gap-1">
-                        <button
-                          aria-label={`Move folder ${item.group.folder.name} up`}
-                          title="Move folder up"
-                          disabled={isFirstFolder(item.group.folder)}
-                          onClick={() => moveFolder(item.group.folder, -1)}
-                          className="rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
+                  </div>
+                );
+              })}
+
+              <button
+                onClick={() => setActiveFolderKey(UNCATEGORIZED_KEY)}
+                aria-label="View uncategorized links"
+                className={cn(
+                  "mx-2 flex w-[calc(100%-1rem)] items-center justify-between gap-3 rounded-xl border border-transparent px-4 py-2.5 text-sm font-medium text-foreground transition-colors",
+                  activeFolderKey === UNCATEGORIZED_KEY
+                    ? "bg-secondary"
+                    : "hover:bg-muted/50",
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-3">
+                  <Icon
+                    icon="lucide:inbox"
+                    className="h-4 w-4 shrink-0 text-muted-foreground"
+                  />
+                  <span className="truncate">Uncategorized</span>
+                </span>
+                <span className="rounded-full bg-muted/50 px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                  {folderCounts.uncategorized}
+                </span>
+              </button>
+            </nav>
+          </div>
+
+          {topLink && (
+            <div
+              className={cn(
+                "rounded-2xl border border-accent/20 bg-accent/5 p-4 text-foreground shadow-paper",
+                foldersCollapsed && "lg:hidden",
+              )}
+            >
+              <h4 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-accent">
+                Top Performance
+              </h4>
+              <p className="truncate text-sm font-bold" title={topLink.slug}>
+                /{topLink.slug}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {topLink.stats.clickCount > 0
+                  ? `${topLink.stats.clickCount} click${topLink.stats.clickCount !== 1 ? "s" : ""} · ${timeAgo(topLink.stats.lastClickAt)}`
+                  : "No clicks yet"}
+              </p>
+            </div>
+          )}
+        </aside>
+
+        {/* Right Pane: Table & Controls */}
+        <div className="flex min-w-0 flex-1 flex-col gap-4">
+          {/* Unified Toolbar */}
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-card p-2 shadow-paper">
+            <div className="relative min-w-[180px] flex-1">
+              <Icon
+                icon="lucide:search"
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search links..."
+                className="h-10 w-full rounded-full border-transparent bg-muted/30 pl-9 pr-4 text-sm transition-all focus-visible:border-accent/20 focus-visible:bg-background focus-visible:ring-4 focus-visible:ring-accent/5"
+              />
+            </div>
+            <div className="hidden h-6 w-px bg-border sm:block" />
+            <div className="flex items-center rounded-full bg-muted/30 p-1">
+              {(["all", "active", "inactive"] as const).map((filter) => (
+                <button
+                  key={filter}
+                  onClick={() => setStatusFilter(filter)}
+                  className={`rounded-full px-4 py-1.5 text-xs font-bold transition-colors ${
+                    statusFilter === filter
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {filter === "all"
+                    ? "All"
+                    : filter === "active"
+                      ? "Active"
+                      : "Inactive"}
+                </button>
+              ))}
+            </div>
+            <ToolbarSortDropdown
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSelectField={handleSortField}
+              onSelectDirection={setSortDir}
+            />
+          </div>
+
+          {/* Selection Bar */}
+          {selected.size > 0 && (
+            <section className="sticky top-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent bg-card px-6 py-2.5 shadow-paper-lg lg:top-24">
+              <span className="text-sm font-bold text-foreground">
+                {selected.size} item{selected.size === 1 ? "" : "s"} selected
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="rounded-full text-xs font-bold"
+                  onClick={clearSelection}
+                >
+                  Clear
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-full text-xs font-bold"
+                  onClick={() => setBulkFolderOpen(true)}
+                >
+                  <Icon icon="lucide:folder-move" className="h-3.5 w-3.5" />
+                  Move…
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-full text-xs font-bold"
+                  onClick={() => void bulkSetActive(!allSelectedActive)}
+                >
+                  <Icon
+                    icon={
+                      allSelectedActive ? "lucide:power-off" : "lucide:power"
+                    }
+                    className="h-3.5 w-3.5"
+                  />
+                  {allSelectedActive ? "Deactivate" : "Activate"}
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  className="rounded-full text-xs font-bold"
+                  onClick={() => setBulkDeleteOpen(true)}
+                >
+                  <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                  Delete
+                </Button>
+              </div>
+            </section>
+          )}
+
+          {loading ? (
+            <Card>
+              <CardContent className="flex items-center justify-center gap-2 py-16 text-muted-foreground">
+                <Icon icon="bx:loader-circle" className="h-4 w-4 animate-spin" />
+                Loading…
+              </CardContent>
+            </Card>
+          ) : groups.length === 0 ? (
+            <Card className="border-dashed">
+              <CardContent className="flex flex-col items-center justify-center gap-3 py-16 text-center">
+                <div className="rounded-full bg-secondary p-3">
+                  <Icon
+                    icon="lucide:folder-open"
+                    className="h-6 w-6 text-muted-foreground"
+                  />
+                </div>
+                <h2 className="font-heading text-xl font-bold text-foreground">
+                  {links.length === 0 ? "No short links yet" : "No matching links"}
+                </h2>
+                <p className="max-w-md text-sm text-muted-foreground">
+                  {links.length === 0
+                    ? "Shorten your first URL and it will appear here with full click analytics."
+                    : activeFolderKey !== "all"
+                      ? "This view has no links yet."
+                      : "Try a different search or status filter."}
+                </p>
+                <Button className="rounded-full" onClick={() => setCreateOpen(true)}>
+                  <Icon icon="lucide:plus" className="h-4 w-4" />
+                  {links.length === 0 ? "Create first link" : "Shorten link"}
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="overflow-hidden rounded-2xl border border-border bg-card shadow-paper">
+              <div className="hidden lg:block">
+                <table className="w-full table-fixed text-left text-xs">
+                  <thead className="border-b border-border bg-muted/40 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
+                    <tr className="group">
+                      <th className="w-8 px-3 py-3 text-center">
+                        <Checkbox
+                          checked={
+                            somePageSelected ? "indeterminate" : allPageSelected
+                          }
+                          onCheckedChange={toggleSelectAllOnPage}
+                          aria-label="Select all links on this page"
+                          className={`h-3.5 w-3.5 transition-opacity ${
+                            allPageSelected || somePageSelected
+                              ? "opacity-100"
+                              : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                          }`}
+                        />
+                      </th>
+                      <th className="w-32 px-3 py-3 font-bold">Type</th>
+                      <th className="px-3 py-3 font-bold">Destination</th>
+                      <th className="w-16 px-3 py-3 font-bold">Clicks</th>
+                      <th className="w-32 px-3 py-3 font-bold">Created</th>
+                      <th className="w-28 px-3 py-3 pr-5 text-right font-bold">
+                        Tools
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageItems.map((item) =>
+                      item.kind === "group" ? (
+                        <tr
+                          key={`group-${item.group.key}`}
+                          className="group border-y border-border bg-muted/10"
                         >
-                          <Icon icon="lucide:arrow-up" className="h-4 w-4" />
-                        </button>
-                        <button
-                          aria-label={`Move folder ${item.group.folder.name} down`}
-                          title="Move folder down"
-                          disabled={isLastFolder(item.group.folder)}
-                          onClick={() => moveFolder(item.group.folder, 1)}
-                          className="rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
+                          <td colSpan={6} className="px-3 py-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-2">
+                                <Checkbox
+                                  checked={
+                                    groupSomeSelected(item.group)
+                                      ? "indeterminate"
+                                      : groupAllSelected(item.group)
+                                  }
+                                  onCheckedChange={() =>
+                                    toggleGroupSelection(item.group)
+                                  }
+                                  disabled={item.group.links.length === 0}
+                                  aria-label={`Select all links in ${item.group.title}`}
+                                  className={`h-3.5 w-3.5 transition-opacity disabled:opacity-30 ${
+                                    groupSomeSelected(item.group) ||
+                                    groupAllSelected(item.group)
+                                      ? "opacity-100"
+                                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                                  }`}
+                                />
+                                <button
+                                  onClick={() => toggleCollapsed(item.group.key)}
+                                  className="group inline-flex min-w-0 items-center gap-2 text-xs font-bold text-foreground"
+                                  aria-expanded={!collapsed.has(item.group.key)}
+                                >
+                                  <Icon
+                                    icon={
+                                      collapsed.has(item.group.key)
+                                        ? "lucide:chevron-right"
+                                        : "lucide:chevron-down"
+                                    }
+                                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform"
+                                  />
+                                  <Icon
+                                    icon={item.group.icon}
+                                    className="h-4 w-4 shrink-0 text-accent"
+                                  />
+                                  <span className="min-w-0 truncate">
+                                    {item.group.title}
+                                  </span>
+                                  <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-muted-foreground">
+                                    {item.group.links.length} link
+                                    {item.group.links.length === 1 ? "" : "s"}
+                                  </span>
+                                  {item.group.folder &&
+                                    item.group.links.length === 0 && (
+                                      <span className="hidden shrink-0 whitespace-nowrap text-[10px] font-normal text-muted-foreground sm:inline">
+                                        No links yet
+                                      </span>
+                                    )}
+                                </button>
+                              </div>
+                              {item.group.folder ? (
+                                <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                                  <button
+                                    aria-label={`Move folder ${item.group.folder.name} up`}
+                                    title="Move folder up"
+                                    disabled={isFirstFolder(item.group.folder)}
+                                    onClick={() =>
+                                      moveFolder(item.group.folder, -1)
+                                    }
+                                    className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+                                  >
+                                    <Icon
+                                      icon="lucide:arrow-up"
+                                      className="h-3 w-3"
+                                    />
+                                  </button>
+                                  <button
+                                    aria-label={`Move folder ${item.group.folder.name} down`}
+                                    title="Move folder down"
+                                    disabled={isLastFolder(item.group.folder)}
+                                    onClick={() =>
+                                      moveFolder(item.group.folder, 1)
+                                    }
+                                    className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-30"
+                                  >
+                                    <Icon
+                                      icon="lucide:arrow-down"
+                                      className="h-3 w-3"
+                                    />
+                                  </button>
+                                  <button
+                                    aria-label={`Delete folder ${item.group.folder.name}`}
+                                    title="Delete folder"
+                                    onClick={() =>
+                                      setFolderToDelete(item.group.folder)
+                                    }
+                                    className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
+                                  >
+                                    <Icon
+                                      icon="lucide:trash-2"
+                                      className="h-3 w-3"
+                                    />
+                                  </button>
+                                </div>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      ) : (
+                        <tr
+                          key={`${item.group.key}-${item.link.slug}`}
+                          className={`group transition-colors ${
+                            selected.has(item.link.slug)
+                              ? "bg-muted/40"
+                              : "hover:bg-muted/30"
+                          }`}
                         >
-                          <Icon icon="lucide:arrow-down" className="h-4 w-4" />
-                        </button>
+                          <td className="w-8 px-3 py-2.5 text-center">
+                            <Checkbox
+                              checked={selected.has(item.link.slug)}
+                              onCheckedChange={() => toggleSelected(item.link.slug)}
+                              aria-label={`Select /${item.link.slug}`}
+                              className={`h-3.5 w-3.5 cursor-pointer transition-opacity ${
+                                selected.has(item.link.slug)
+                                  ? "opacity-100"
+                                  : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                              }`}
+                            />
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <LinkTypeBadge link={item.link} />
+                          </td>
+                          <td className="px-3 py-2.5 text-muted-foreground">
+                            <div className="flex min-w-0 flex-col">
+                              <span
+                                className="break-words text-xs font-bold text-foreground"
+                                title={
+                                  item.link.movedTo
+                                    ? `/${item.link.slug} → /${item.link.movedTo}`
+                                    : item.link.slug
+                                }
+                              >
+                                /{item.link.slug}
+                                {Boolean(item.link.movedTo) && (
+                                  <Icon
+                                    icon="lucide:corner-down-right"
+                                    className="ml-1 inline h-3 w-3 text-muted-foreground"
+                                  />
+                                )}
+                              </span>
+                              <span
+                                className="break-all text-[10px]"
+                                title={item.link.url}
+                              >
+                                {formatDestinationSummary(item.link.url)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-bold tabular-nums">
+                            {item.link.stats.clickCount}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 text-muted-foreground">
+                            {timeAgo(item.link.createdAt)}
+                          </td>
+                          <td className="px-3 py-2.5 pr-5 text-right">
+                            <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                              <QuickPreviewButton link={item.link} />
+                              <QuickCopyButton
+                                link={item.link}
+                                onCopy={() => void copyShortLink(item.link.slug)}
+                              />
+                              <RowActionMenu
+                                link={item.link}
+                                {...getRowActions(item.link)}
+                                onToggleActive={toggleActive}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      ),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <ul className="divide-y divide-border lg:hidden">
+                {pageItems.map((item) =>
+                  item.kind === "group" ? (
+                    <li
+                      key={`group-${item.group.key}`}
+                      className="flex items-center justify-between gap-2 bg-muted/20 px-4 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Checkbox
+                          checked={
+                            groupSomeSelected(item.group)
+                              ? "indeterminate"
+                              : groupAllSelected(item.group)
+                          }
+                          onCheckedChange={() => toggleGroupSelection(item.group)}
+                          disabled={item.group.links.length === 0}
+                          aria-label={`Select all links in ${item.group.title}`}
+                          className="h-4 w-4 shrink-0 disabled:opacity-30"
+                        />
                         <button
-                          aria-label={`Delete folder ${item.group.folder.name}`}
-                          title="Delete folder"
-                          onClick={() => setFolderToDelete(item.group.folder)}
-                          className="rounded-full p-1.5 text-muted-foreground transition-colors hover:text-destructive"
+                          onClick={() => toggleCollapsed(item.group.key)}
+                          className="flex min-w-0 items-center gap-2 text-sm font-semibold text-foreground"
+                          aria-expanded={!collapsed.has(item.group.key)}
                         >
-                          <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                          <Icon
+                            icon={
+                              collapsed.has(item.group.key)
+                                ? "lucide:chevron-right"
+                                : "lucide:chevron-down"
+                            }
+                            className="h-4 w-4 shrink-0 text-muted-foreground"
+                          />
+                          <Icon
+                            icon={item.group.icon}
+                            className="h-4 w-4 shrink-0 text-muted-foreground"
+                          />
+                          <span className="min-w-0 truncate">
+                            {item.group.title}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+                            {item.group.links.length}
+                          </span>
+                          {item.group.folder &&
+                            item.group.links.length === 0 && (
+                              <span className="hidden shrink-0 whitespace-nowrap text-xs font-normal text-muted-foreground sm:inline">
+                                No links yet
+                              </span>
+                            )}
                         </button>
                       </div>
-                    ) : null}
-                  </li>
-                ) : (
-                  <li
-                    key={`${item.group.key}-${item.link.slug}`}
-                    className={`flex items-center gap-2 px-4 py-3 ${
-                      selected.has(item.link.slug) ? "bg-muted/40" : ""
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={selected.has(item.link.slug)}
-                      onChange={() => toggleSelected(item.link.slug)}
-                      aria-label={`Select /${item.link.slug}`}
-                      className="h-4 w-4 shrink-0 accent-primary"
-                    />
-                    <LinkSlugBadge link={item.link} />
-                    <span
-                      className="min-w-0 flex-1 truncate text-sm text-muted-foreground"
-                      title={item.link.url}
+                      {item.group.folder ? (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            aria-label={`Move folder ${item.group.folder.name} up`}
+                            title="Move folder up"
+                            disabled={isFirstFolder(item.group.folder)}
+                            onClick={() => moveFolder(item.group.folder, -1)}
+                            className="rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
+                          >
+                            <Icon icon="lucide:arrow-up" className="h-4 w-4" />
+                          </button>
+                          <button
+                            aria-label={`Move folder ${item.group.folder.name} down`}
+                            title="Move folder down"
+                            disabled={isLastFolder(item.group.folder)}
+                            onClick={() => moveFolder(item.group.folder, 1)}
+                            className="rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:opacity-30"
+                          >
+                            <Icon icon="lucide:arrow-down" className="h-4 w-4" />
+                          </button>
+                          <button
+                            aria-label={`Delete folder ${item.group.folder.name}`}
+                            title="Delete folder"
+                            onClick={() => setFolderToDelete(item.group.folder)}
+                            className="rounded-full p-1.5 text-muted-foreground transition-colors hover:text-destructive"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ) : null}
+                    </li>
+                  ) : (
+                    <li
+                      key={`${item.group.key}-${item.link.slug}`}
+                      className={`group flex items-center gap-2 px-4 py-3 ${
+                        selected.has(item.link.slug) ? "bg-muted/40" : ""
+                      }`}
                     >
-                      {formatDestinationSummary(item.link.url)}
-                    </span>
-                    {(item.link.folderIds ?? []).some(
-                      (id) => id !== item.group.folder?.id,
-                    ) ? (
-                      <span className="max-w-[5rem] sm:max-w-[10rem]">
-                        <FolderBadges
-                          link={item.link}
-                          folders={folders}
-                          hideFolderId={item.group.folder?.id}
-                        />
+                      <Checkbox
+                        checked={selected.has(item.link.slug)}
+                        onCheckedChange={() => toggleSelected(item.link.slug)}
+                        aria-label={`Select /${item.link.slug}`}
+                        className="h-4 w-4 shrink-0 cursor-pointer"
+                      />
+                      <LinkTypeBadge link={item.link} />
+                      <span
+                        className="min-w-0 flex-1 break-words text-sm text-muted-foreground"
+                        title={`${item.link.url}${item.link.description ? ` — ${item.link.description}` : ""}`}
+                      >
+                        {formatDestinationSummary(item.link.url)}
                       </span>
-                    ) : null}
-                    <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-                      {item.link.stats.clickCount} clicks ·{" "}
-                      {timeAgo(item.link.stats.lastClickAt)}
-                    </span>
-                    <RowActionMenu
-                      link={item.link}
-                      {...getRowActions(item.link)}
-                      onToggleActive={toggleActive}
-                    />
-                  </li>
-                ),
+                      <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground sm:inline">
+                        {item.link.stats.clickCount} clicks ·{" "}
+                        {timeAgo(item.link.stats.lastClickAt)}
+                      </span>
+                      <div className="flex shrink-0 items-center">
+                        <QuickPreviewButton link={item.link} />
+                        <QuickCopyButton
+                          link={item.link}
+                          onCopy={() => void copyShortLink(item.link.slug)}
+                        />
+                        <RowActionMenu
+                          link={item.link}
+                          {...getRowActions(item.link)}
+                          onToggleActive={toggleActive}
+                        />
+                      </div>
+                    </li>
+                  ),
+                )}
+              </ul>
+              {totalLinks > 0 && (
+                <PaginationControls
+                  page={safePage}
+                  totalPages={totalPages}
+                  pageSize={pageSize}
+                  totalItems={totalLinks}
+                  onPageChange={setPage}
+                  onPageSizeChange={(size) => {
+                    setPageSize(size);
+                    setPage(0);
+                  }}
+                />
               )}
-            </ul>
-            {totalPages > 1 && (
-              <PaginationControls
-                page={safePage}
-                totalPages={totalPages}
-                onPageChange={setPage}
-              />
-            )}
-          </Card>
-        )}
-      </div>
+            </Card>
+          )}
+        </div>
+      </main>
 
       <CreateLinkDialog
         open={createOpen}
@@ -2726,7 +3164,9 @@ export function LinksDashboard() {
 
       <DestructiveConfirmDialog
         open={bulkDeleteOpen}
-        onOpenChange={setBulkDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open) setBulkDeleteOpen(false);
+        }}
         title={`Delete ${selected.size} link${selected.size === 1 ? "" : "s"}?`}
         description="This will permanently delete the selected links and all of their click analytics. The short URLs will stop working immediately."
         actionLabel="Yes, delete all"
