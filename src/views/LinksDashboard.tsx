@@ -316,8 +316,8 @@ function FolderPicker({
     onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
   };
 
-  const submitCreate = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submitCreate = async () => {
+    if (creating) return;
     const trimmed = createName.trim();
     if (!trimmed) {
       setCreateError("Folder name is required.");
@@ -396,13 +396,19 @@ function FolderPicker({
 
       <div className="rounded-xl border border-dashed border-border p-1.5">
         {createOpen ? (
-          <form onSubmit={submitCreate} className="flex items-center gap-2">
+          <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">
               <Input
                 value={createName}
                 onChange={(event) => {
                   setCreateName(event.target.value);
                   setCreateError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void submitCreate();
+                  }
                 }}
                 placeholder="Folder name"
                 autoFocus
@@ -413,10 +419,11 @@ function FolderPicker({
               )}
             </div>
             <Button
-              type="submit"
+              type="button"
               size="sm"
               className="rounded-full"
               disabled={creating}
+              onClick={() => void submitCreate()}
             >
               {creating ? (
                 <Icon
@@ -441,7 +448,7 @@ function FolderPicker({
             >
               <Icon icon="lucide:x" className="h-4 w-4" />
             </Button>
-          </form>
+          </div>
         ) : (
           <button
             type="button"
@@ -2363,8 +2370,8 @@ export function LinksDashboard() {
               </h1>
             </div>
           </div>
-          <div className="flex w-full flex-wrap items-center justify-between gap-3 sm:w-auto sm:flex-nowrap sm:justify-end">
-            <div className="flex min-w-0 items-center gap-3 border-r border-border py-1 pr-3 sm:gap-4 sm:pr-4">
+          <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto sm:flex-nowrap sm:justify-end">
+            <div className="flex min-w-0 items-center gap-3 sm:gap-4">
               <div className="flex min-w-0 flex-col">
                 <span className="truncate text-[10px] font-bold uppercase text-muted-foreground">
                   Total Links
@@ -2656,17 +2663,6 @@ export function LinksDashboard() {
               onSelectField={handleSortField}
               onSelectDirection={setSortDir}
             />
-            <Button
-              size="sm"
-              className="h-10 shrink-0 rounded-full px-4 text-xs font-bold"
-              variant={selected.size > 0 ? "default" : "outline"}
-              disabled={selected.size === 0}
-              onClick={() => setBulkFolderOpen(true)}
-              title="Select links to run bulk actions"
-            >
-              <Icon icon="lucide:check-circle" className="h-4 w-4" />
-              Bulk Actions
-            </Button>
           </div>
 
           {/* Selection Bar */}
@@ -2772,11 +2768,11 @@ export function LinksDashboard() {
                           }`}
                         />
                       </th>
-                      <th className="px-3 py-3 font-bold">Type</th>
-                      <th className="w-48 px-3 py-3 font-bold">Destination</th>
-                      <th className="px-3 py-3 font-bold">Clicks</th>
-                      <th className="px-3 py-3 font-bold">Created</th>
-                      <th className="px-3 py-3 pr-5 text-right font-bold">
+                      <th className="w-32 px-3 py-3 font-bold">Type</th>
+                      <th className="px-3 py-3 font-bold">Destination</th>
+                      <th className="w-16 px-3 py-3 font-bold">Clicks</th>
+                      <th className="w-32 px-3 py-3 font-bold">Created</th>
+                      <th className="w-28 px-3 py-3 pr-5 text-right font-bold">
                         Tools
                       </th>
                     </tr>
@@ -2913,10 +2909,10 @@ export function LinksDashboard() {
                           <td className="px-3 py-2.5">
                             <LinkTypeBadge link={item.link} />
                           </td>
-                          <td className="w-48 min-w-0 px-3 py-2.5 text-muted-foreground">
+                          <td className="px-3 py-2.5 text-muted-foreground">
                             <div className="flex min-w-0 flex-col">
                               <span
-                                className="truncate text-xs font-bold text-foreground"
+                                className="break-words text-xs font-bold text-foreground"
                                 title={
                                   item.link.movedTo
                                     ? `/${item.link.slug} → /${item.link.movedTo}`
@@ -2932,7 +2928,7 @@ export function LinksDashboard() {
                                 )}
                               </span>
                               <span
-                                className="truncate text-[10px]"
+                                className="break-all text-[10px]"
                                 title={item.link.url}
                               >
                                 {formatDestinationSummary(item.link.url)}
@@ -3061,7 +3057,7 @@ export function LinksDashboard() {
                       />
                       <LinkTypeBadge link={item.link} />
                       <span
-                        className="min-w-0 flex-1 truncate text-sm text-muted-foreground"
+                        className="min-w-0 flex-1 break-words text-sm text-muted-foreground"
                         title={`${item.link.url}${item.link.description ? ` — ${item.link.description}` : ""}`}
                       >
                         {formatDestinationSummary(item.link.url)}

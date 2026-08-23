@@ -194,12 +194,12 @@ export const formatDestinationSummary = (value: string) => {
     const normalized = hasProtocol(trimmed) ? trimmed : `https://${trimmed}`;
     const parsed = new URL(normalized);
     const host = parsed.hostname.replace(/^www\./i, '');
-    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/$/, '') : '';
-    const shortPath = path.length > 18 ? `${path.slice(0, 18)}...` : path;
+    const pathWithQuery = `${parsed.pathname === '/' ? '' : parsed.pathname}${parsed.search}`;
+    const path = pathWithQuery.replace(/\/$/, '');
 
-    if (!shortPath) return host;
-    return `${host}${shortPath.startsWith('/') ? '' : '/'}${shortPath}`;
+    if (!path) return host;
+    return `${host}${path.startsWith('/') ? '' : '/'}${path}`;
   } catch {
-    return trimmed.length > 40 ? `${trimmed.slice(0, 37)}...` : trimmed;
+    return trimmed;
   }
 };
