@@ -1,5 +1,12 @@
 import { PropsWithChildren, useCallback, useEffect, useState } from 'react';
-import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  User,
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { Icon } from '@iconify/react';
 
 import {
@@ -238,6 +245,23 @@ function PrivateSignIn({
   );
 }
 
+const POPUP_FALLBACK_CODES = new Set([
+  'auth/popup-blocked',
+  'auth/popup-closed-by-user',
+  'auth/cancelled-popup-request',
+  'auth/operation-not-supported-in-this-environment',
+]);
+
+function shouldUseRedirectSignIn() {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent;
+  const isIOS =
+    /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in window.document);
+  const isSafariLike =
+    /^((?!chrome|android|crios|fxios|edgios).)*safari/i.test(ua) || /fxios|edgios/i.test(ua);
+  return isIOS || isSafariLike;
+}
+
 export function PrivateAppGate({ children }: PropsWithChildren) {
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(PRIVATE_MODE);
@@ -301,6 +325,24 @@ export function PrivateAppGate({ children }: PropsWithChildren) {
     };
   }, [verifyOwnerAccess]);
 
+  useEffect(() => {
+    if (!PRIVATE_MODE || !firebaseAuth) return;
+
+    let active = true;
+    getRedirectResult(firebaseAuth).catch((error) => {
+      if (!active) return;
+      toast({
+        title: 'Sign-in failed',
+        description: errorMessage(error, 'Google sign-in failed'),
+        variant: 'destructive',
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [toast]);
+
   const handleSignIn = async () => {
     if (!firebaseAuth || !googleProvider) {
       toast({
@@ -312,16 +354,38 @@ export function PrivateAppGate({ children }: PropsWithChildren) {
     }
 
     setSigningIn(true);
+
+    // Safari-based browsers (iOS especially) block cross-origin sign-in
+    // popups; a full-page redirect is the only reliable flow there.
+    if (shouldUseRedirectSignIn()) {
+      try {
+        await signInWithRedirect(firebaseAuth, googleProvider);
+        return;
+      } catch (error) {
+        toast({
+          title: 'Sign-in failed',
+          description: errorMessage(error, 'Google sign-in failed'),
+          variant: 'destructive',
+        });
+        setSigningIn(false);
+        return;
+      }
+    }
+
     try {
       const result = await signInWithPopup(firebaseAuth, googleProvider);
       setUser(result.user);
       setChecking(true);
       await verifyOwnerAccess(result.user);
     } catch (error) {
-      const description = errorMessage(error, 'Google sign-in failed');
+      const code = (error as { code?: string } | null)?.code ?? '';
+      if (POPUP_FALLBACK_CODES.has(code)) {
+        await signInWithRedirect(firebaseAuth, googleProvider);
+        return;
+      }
       toast({
         title: 'Sign-in failed',
-        description,
+        description: errorMessage(error, 'Google sign-in failed'),
         variant: 'destructive',
       });
     } finally {

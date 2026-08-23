@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, browserSessionPersistence, setPersistence } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, browserLocalPersistence, setPersistence } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
 const firebaseConfig = {
@@ -35,8 +35,8 @@ const app = isFirebaseConfigured
 
 export const firebaseAuth = app ? getAuth(app) : null;
 if (firebaseAuth) {
-  setPersistence(firebaseAuth, browserSessionPersistence).catch(() => {
-    /* fall back to default persistence if session storage is unavailable in this context */
+  setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {
+    /* fall back to default persistence if local storage is unavailable in this context */
   });
 }
 export const firestore = app ? getFirestore(app) : null;
