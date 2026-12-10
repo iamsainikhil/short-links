@@ -7,6 +7,6 @@
     { "source": "/", "destination": "/short-links", "permanent": false },
     { "source": "/:path(dashboard|link-error|redirect-error)", "destination": "/short-links/:path", "permanent": false },
     { "source": "/l/:path*", "destination": "/short-links/l/:path*", "permanent": false },
-    { "source": "/:asset(robots.txt|favicon.svg|logo.svg|404-error.json)", "destination": "/short-links/:asset", "permanent": false }
+    { "source": "/:asset(robots.txt|favicon.svg|logo.svg|404-error.json|og-image.png|apple-touch-icon.png)", "destination": "/short-links/:asset", "permanent": false }
   ]
 }

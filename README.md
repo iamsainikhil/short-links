@@ -110,7 +110,7 @@ Open http://localhost:3000. The landing page works immediately; the dashboard re
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `NEXT_PUBLIC_SITE_URL` | Yes (prod) | Public origin used to build `/l/...` URLs, e.g. `https://iamsainikhil.com`. |
+| `NEXT_PUBLIC_SITE_URL` | Yes (prod) | Public origin used to build `/l/...` URLs and absolute canonical/Open Graph/Twitter metadata (with `NEXT_PUBLIC_BASE_PATH`), e.g. `https://iamsainikhil.com` for `https://iamsainikhil.com/short-links`. |
 | `NEXT_PUBLIC_PRIVATE_MODE` | Yes | `true` locks everything except landing + redirects behind the owner sign-in. |
 | `NEXT_PUBLIC_BASE_PATH` | No | Subpath deployments, e.g. `/short-links`. Defaults to `""` (root). |
 | `NEXT_PUBLIC_FIREBASE_API_KEY` | Yes | Firebase client API key. |
